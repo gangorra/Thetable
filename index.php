@@ -1,55 +1,73 @@
 <?php
 session_start();
-require_once './config.php';
-require_once './core.php';
-require_once './classes/Reserva.php';
-require_once './classes/Cliente.php';
+require_once '../config.php';
+require_once '../core.php';
+require_once '../classes/Reserva.php';
 
 require_login();
-
-// ✅ NOVO: Verificar se admin sem restaurante
-if ($_SESSION['user_profile'] === 'admin') {
-    $pdo = connectDB($db);
-    $query = "SELECT restaurante_id_restaurante FROM usuario WHERE id_usuario = :id";
-    $stmt = $pdo->prepare($query);
-    $stmt->bindParam(':id', $_SESSION['user_id']);
-    $stmt->execute();
-    $user = $stmt->fetch();
-    
-    // Se admin sem restaurante, redirecionar para associar
-    if ($user['restaurante_id_restaurante'] === NULL) {
-        header('Location: admin/associar_restaurante.php');
-        exit();
-    }
-    
-    // Se admin com restaurante, ir para dashboard admin
-    header('Location: admin/index.php');
+if ($_SESSION['user_profile'] !== 'admin') {
+    header('Location: ../index.php');
     exit();
 }
 
-// Cliente - continuar normalmente
 $pdo = connectDB($db);
-$cliente = new Cliente($pdo);
-$reserva = new Reserva($pdo);
 
-// Obter info do cliente
-$cliente_info = null;
-if ($_SESSION['user_cliente_id']) {
-    $cliente->get_by_id($_SESSION['user_cliente_id']);
-    $cliente_info = $cliente;
+// Obter restaurante_id do admin
+$query = "SELECT restaurante_id_restaurante FROM usuario WHERE id_usuario = :id";
+$stmt = $pdo->prepare($query);
+$stmt->bindParam(':id', $_SESSION['user_id']);
+$stmt->execute();
+$user = $stmt->fetch();
+
+$restaurante_id = $user['restaurante_id_restaurante'];
+
+// Se admin sem restaurante, redirecionar
+if ($restaurante_id === NULL) {
+    header('Location: associar_restaurante.php');
+    exit();
 }
 
-// Obter próximas reservas
-$stmt = $reserva->get_by_cliente($_SESSION['user_cliente_id']);
-$todas_reservas = $stmt->fetchAll();
+// Obter info do restaurante
+$query = "SELECT * FROM restaurante WHERE id_restaurante = :id";
+$stmt = $pdo->prepare($query);
+$stmt->bindParam(':id', $restaurante_id);
+$stmt->execute();
+$restaurante = $stmt->fetch();
 
-$proximas_reservas = [];
-$total_reservas = count($todas_reservas);
+// Buscar reservas deste restaurante (com prepared statement)
+$query = "SELECT r.*, 
+          c.nome as cliente_nome, 
+          c.telefone as cliente_telefone,
+          c.email as cliente_email,
+          res.nome as restaurante_nome
+          FROM reserva r 
+          LEFT JOIN cliente c ON r.cliente_id_cliente = c.id_cliente
+          LEFT JOIN restaurante res ON r.restaurante_id_restaurante = res.id_restaurante
+          WHERE r.restaurante_id_restaurante = ?
+          ORDER BY r.data_reserva DESC";
+$stmt = $pdo->prepare($query);
+$stmt->execute([$restaurante_id]);
+$reservas = $stmt->fetchAll();
 
-foreach ($todas_reservas as $res) {
-    if (strtotime($res['data_reserva']) >= time() && $res['status'] != 'cancelada') {
-        $proximas_reservas[] = $res;
-    }
+// Estatísticas
+$pendentes = count(array_filter($reservas, fn($r) => $r['status'] == 'pendente'));
+$confirmadas = count(array_filter($reservas, fn($r) => $r['status'] == 'confirmada'));
+$canceladas = count(array_filter($reservas, fn($r) => $r['status'] == 'cancelada'));
+
+// Processar mudança de status
+if ($_POST['status'] ?? false) {
+    $reserva = new Reserva($pdo);
+    $reserva->update_status($_POST['id'], $_POST['status']);
+    header('Location: index.php');
+    exit();
+}
+
+// Processar eliminação
+if ($_GET['delete'] ?? false) {
+    $reserva = new Reserva($pdo);
+    $reserva->delete($_GET['delete']);
+    header('Location: index.php');
+    exit();
 }
 ?>
 <!DOCTYPE html>
@@ -57,20 +75,18 @@ foreach ($todas_reservas as $res) {
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Dashboard - Sistema de Reservas</title>
-    
+    <title>Admin - Dashboard</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.2/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.9.1/font/bootstrap-icons.css">
-    <link href="https://cdnjs.cloudflare.com/ajax/libs/animate.css/4.1.1/animate.min.css" rel="stylesheet"/>
     
     <style>
         :root {
             --primary: #667eea;
             --secondary: #764ba2;
-            --success: #28a745;
-            --warning: #ffc107;
             --danger: #dc3545;
-            --light-bg: #f8f9fa;
+            --warning: #ffc107;
+            --success: #28a745;
+            --info: #17a2b8;
         }
 
         * {
@@ -83,6 +99,7 @@ foreach ($todas_reservas as $res) {
             background: linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%);
             min-height: 100vh;
             font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            padding: 20px 0;
         }
 
         .sidebar {
@@ -98,9 +115,9 @@ foreach ($todas_reservas as $res) {
 
         .sidebar-brand {
             color: white;
-            font-size: 24px;
+            font-size: 20px;
             font-weight: bold;
-            padding: 20px 20px;
+            padding: 20px;
             margin-bottom: 30px;
             border-bottom: 2px solid rgba(255,255,255,0.2);
             display: flex;
@@ -116,7 +133,7 @@ foreach ($todas_reservas as $res) {
             text-decoration: none;
             transition: all 0.3s;
             gap: 12px;
-            font-size: 15px;
+            font-size: 14px;
         }
 
         .sidebar-menu a:hover,
@@ -157,6 +174,7 @@ foreach ($todas_reservas as $res) {
             cursor: pointer;
             text-decoration: none;
             display: block;
+            text-align: center;
         }
 
         .logout-btn:hover {
@@ -169,177 +187,192 @@ foreach ($todas_reservas as $res) {
             padding: 30px;
         }
 
-        .navbar-top {
+        .header-section {
             background: white;
-            padding: 20px 30px;
-            box-shadow: 0 2px 10px rgba(0,0,0,0.05);
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
+            padding: 30px;
+            border-radius: 15px;
             margin-bottom: 30px;
-            border-radius: 10px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.08);
         }
 
-        .navbar-top h2 {
-            margin: 0;
+        .header-section h2 {
             color: var(--primary);
-            font-weight: 600;
-        }
-
-        .user-info {
+            margin: 0 0 10px 0;
+            font-weight: 700;
             display: flex;
             align-items: center;
-            gap: 15px;
+            gap: 12px;
         }
 
-        .user-avatar {
-            width: 45px;
-            height: 45px;
-            border-radius: 50%;
-            background: linear-gradient(135deg, var(--primary) 0%, var(--secondary) 100%);
-            color: white;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-weight: bold;
-            font-size: 18px;
+        .header-section h2 i {
+            font-size: 32px;
+        }
+
+        .restaurante-info {
+            background: #f8f9fa;
+            padding: 15px;
+            border-radius: 8px;
+            margin-bottom: 20px;
+            border-left: 4px solid var(--primary);
+        }
+
+        .restaurante-info p {
+            margin: 5px 0;
+            color: #666;
+            font-size: 14px;
+        }
+
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 20px;
+            margin-top: 20px;
         }
 
         .stat-card {
-            background: white;
-            border-radius: 10px;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
             padding: 25px;
-            box-shadow: 0 4px 15px rgba(0,0,0,0.08);
-            margin-bottom: 20px;
-            transition: all 0.3s;
-            border-left: 5px solid var(--primary);
+            border-radius: 12px;
+            text-align: center;
+            box-shadow: 0 4px 15px rgba(102, 126, 234, 0.3);
         }
 
-        .stat-card:hover {
-            transform: translateY(-5px);
-            box-shadow: 0 8px 25px rgba(0,0,0,0.12);
+        .stat-card.pending {
+            background: linear-gradient(135deg, #ffc107 0%, #ff9800 100%);
         }
 
-        .stat-icon {
-            font-size: 32px;
-            color: var(--primary);
-            margin-bottom: 10px;
+        .stat-card.confirmed {
+            background: linear-gradient(135deg, #28a745 0%, #20c997 100%);
+        }
+
+        .stat-card.cancelled {
+            background: linear-gradient(135deg, #dc3545 0%, #c82333 100%);
         }
 
         .stat-number {
-            font-size: 28px;
-            font-weight: bold;
-            color: var(--primary);
+            font-size: 36px;
+            font-weight: 700;
+            margin: 10px 0;
         }
 
         .stat-label {
             font-size: 14px;
-            color: #999;
-            margin-top: 5px;
+            opacity: 0.9;
         }
 
-        .card-custom {
+        .table-section {
             background: white;
-            border: none;
-            border-radius: 10px;
+            border-radius: 15px;
             box-shadow: 0 4px 15px rgba(0,0,0,0.08);
             overflow: hidden;
-            transition: all 0.3s;
         }
 
-        .card-custom:hover {
-            box-shadow: 0 8px 25px rgba(0,0,0,0.12);
-        }
-
-        .card-header-custom {
+        .table-header {
             background: linear-gradient(135deg, var(--primary) 0%, var(--secondary) 100%);
             color: white;
-            padding: 20px;
-            font-weight: 600;
+            padding: 25px;
+            font-weight: 700;
+            font-size: 18px;
             display: flex;
             align-items: center;
-            gap: 10px;
+            gap: 12px;
         }
 
-        .card-header-custom i {
-            font-size: 20px;
+        .table-header i {
+            font-size: 24px;
         }
 
-        .reserva-item {
-            padding: 15px;
-            border-bottom: 1px solid #eee;
+        .table-custom {
+            margin: 0;
+            width: 100%;
+        }
+
+        .table-custom thead {
+            background: #f8f9fa;
+            border-bottom: 2px solid #e9ecef;
+        }
+
+        .table-custom thead th {
+            color: #666;
+            font-weight: 700;
+            padding: 20px;
+            border: none;
+            font-size: 14px;
+            text-transform: uppercase;
+        }
+
+        .table-custom tbody tr {
+            border-bottom: 1px solid #e9ecef;
             transition: all 0.3s;
         }
 
-        .reserva-item:last-child {
-            border-bottom: none;
-        }
-
-        .reserva-item:hover {
+        .table-custom tbody tr:hover {
             background: #f8f9fa;
         }
 
-        .reserva-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 10px;
+        .table-custom tbody td {
+            padding: 20px;
+            vertical-align: middle;
         }
 
-        .reserva-name {
+        .cliente-name {
             font-weight: 600;
             color: var(--primary);
-            font-size: 16px;
         }
 
-        .reserva-status {
-            padding: 5px 12px;
-            border-radius: 20px;
-            font-size: 12px;
-            font-weight: 600;
-        }
-
-        .reserva-info {
-            display: flex;
-            gap: 20px;
-            font-size: 14px;
-            color: #666;
-            margin-top: 8px;
-        }
-
-        .reserva-info i {
-            color: var(--primary);
-            width: 16px;
-        }
-
-        .btn-custom {
-            background: linear-gradient(135deg, var(--primary) 0%, var(--secondary) 100%);
-            border: none;
-            color: white;
-            padding: 12px 24px;
+        .status-select {
+            padding: 8px 12px;
+            border: 2px solid #e0e0e0;
             border-radius: 8px;
+            background: white;
+            color: #333;
             font-weight: 600;
-            transition: all 0.3s;
             cursor: pointer;
+            transition: all 0.3s;
         }
 
-        .btn-custom:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 6px 15px rgba(102, 126, 234, 0.4);
-            color: white;
+        .status-select:focus {
+            outline: none;
+            border-color: var(--primary);
+            box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
+        }
+
+        .btn-delete {
+            background: #fee;
+            color: #c33;
+            border: 1px solid #fcc;
+            padding: 8px 12px;
+            border-radius: 6px;
+            cursor: pointer;
+            transition: all 0.3s;
+            font-weight: 600;
             text-decoration: none;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .btn-delete:hover {
+            background: #fdd;
         }
 
         .empty-state {
             text-align: center;
-            padding: 40px;
-            color: #999;
+            padding: 60px 30px;
         }
 
-        .empty-state i {
-            font-size: 48px;
+        .empty-icon {
+            font-size: 64px;
             color: #ddd;
-            margin-bottom: 15px;
+            margin-bottom: 20px;
+        }
+
+        .empty-title {
+            font-size: 24px;
+            color: #333;
+            font-weight: 700;
+            margin-bottom: 10px;
         }
 
         @media (max-width: 768px) {
@@ -355,10 +388,17 @@ foreach ($todas_reservas as $res) {
                 padding: 20px;
             }
 
-            .navbar-top {
-                flex-direction: column;
-                gap: 15px;
-                text-align: center;
+            .stats-grid {
+                grid-template-columns: 1fr;
+            }
+
+            .table-custom {
+                font-size: 12px;
+            }
+
+            .table-custom thead th,
+            .table-custom tbody td {
+                padding: 10px;
             }
         }
     </style>
@@ -367,29 +407,49 @@ foreach ($todas_reservas as $res) {
     <!-- Sidebar -->
     <div class="sidebar">
         <div class="sidebar-brand">
-            <i class="bi bi-calendar-check"></i> Reservas
+            <i class="bi bi-speedometer2"></i> Admin
         </div>
 
         <div class="sidebar-menu">
+            <a href="../index.php">
+                <i class="bi bi-house-door"></i> Voltar ao Site
+            </a>
+            
+            <div class="sidebar-divider"></div>
+            
             <a href="index.php" class="active">
-                <i class="bi bi-house-door"></i> Dashboard
+                <i class="bi bi-list-check"></i> Gerenciar Reservas
             </a>
-            <a href="user/restaurantes.php">
-                <i class="bi bi-shop"></i> Restaurantes
+            
+            <a href="editar_restaurante.php">
+                <i class="bi bi-shop"></i> Editar Restaurante
             </a>
-            <a href="user/reservas.php">
-                <i class="bi bi-calendar-check"></i> Minhas Reservas
+            
+            <a href="gestao_mesas.php">
+                <i class="bi bi-grid-3x3"></i> Gestão de Mesas
             </a>
-            <a href="user/nova_reserva.php">
-                <i class="bi bi-plus-circle"></i> Nova Reserva
+            
+            <a href="gestao_avaliacoes.php">
+                <i class="bi bi-star"></i> Avaliações
             </a>
-            <a href="user/perfil.php">
-                <i class="bi bi-person"></i> Meu Perfil
+            
+            <a href="calendario.php">
+                <i class="bi bi-calendar-week"></i> Calendário
+            </a>
+            
+            <div class="sidebar-divider"></div>
+            
+            <a href="relatorios.php">
+                <i class="bi bi-graph-up"></i> Relatórios
+            </a>
+            
+            <a href="configuracoes.php">
+                <i class="bi bi-gear"></i> Configurações
             </a>
         </div>
 
         <div class="sidebar-footer">
-            <a href="logout.php" class="logout-btn">
+            <a href="../logout.php" class="logout-btn">
                 <i class="bi bi-box-arrow-right"></i> Logout
             </a>
         </div>
@@ -397,143 +457,107 @@ foreach ($todas_reservas as $res) {
 
     <!-- Main Content -->
     <div class="main-content">
-        <!-- Navbar Top -->
-        <div class="navbar-top">
+        <!-- Header -->
+        <div class="header-section">
             <h2>
-                <i class="bi bi-house-door"></i> Dashboard
+                <i class="bi bi-list-check"></i> Gerenciar Reservas
             </h2>
-            <div class="user-info">
-                <div>
-                    <div style="font-weight: 600; color: var(--primary);">
-                        <?= safe_output($_SESSION['user_username']) ?>
-                    </div>
-                    <small style="color: #999;">👤 Cliente</small>
+
+            <div class="restaurante-info">
+                <p><strong>🍽️ Restaurante:</strong> <?= safe_output($restaurante['nome']) ?></p>
+                <p><strong>📍 Endereço:</strong> <?= safe_output($restaurante['endereco']) ?></p>
+                <p><strong>📞 Telefone:</strong> <?= safe_output($restaurante['telefone']) ?></p>
+            </div>
+
+            <div class="stats-grid">
+                <div class="stat-card pending">
+                    <i class="bi bi-hourglass-split"></i>
+                    <div class="stat-number"><?= $pendentes ?></div>
+                    <div class="stat-label">Pendentes</div>
                 </div>
-                <div class="user-avatar">
-                    <?= strtoupper(substr($_SESSION['user_username'], 0, 1)) ?>
+                <div class="stat-card confirmed">
+                    <i class="bi bi-check-circle"></i>
+                    <div class="stat-number"><?= $confirmadas ?></div>
+                    <div class="stat-label">Confirmadas</div>
+                </div>
+                <div class="stat-card cancelled">
+                    <i class="bi bi-x-circle"></i>
+                    <div class="stat-number"><?= $canceladas ?></div>
+                    <div class="stat-label">Canceladas</div>
+                </div>
+                <div class="stat-card" style="background: linear-gradient(135deg, #17a2b8 0%, #138496 100%);">
+                    <i class="bi bi-calendar"></i>
+                    <div class="stat-number"><?= count($reservas) ?></div>
+                    <div class="stat-label">Total</div>
                 </div>
             </div>
         </div>
 
-        <!-- Stats Row -->
-        <div class="row mb-4">
-            <div class="col-md-3">
-                <div class="stat-card">
-                    <div class="stat-icon">📅</div>
-                    <div class="stat-number"><?= count($proximas_reservas) ?></div>
-                    <div class="stat-label">Próximas Reservas</div>
-                </div>
+        <!-- Table -->
+        <div class="table-section">
+            <div class="table-header">
+                <i class="bi bi-table"></i> Reservas do Seu Restaurante
             </div>
-            <div class="col-md-3">
-                <div class="stat-card">
-                    <div class="stat-icon">📊</div>
-                    <div class="stat-number"><?= $total_reservas ?></div>
-                    <div class="stat-label">Total de Reservas</div>
-                </div>
-            </div>
-            <div class="col-md-3">
-                <div class="stat-card">
-                    <div class="stat-icon">✉️</div>
-                    <div class="stat-number"><?= safe_output($cliente_info->email ?? 'N/A') ?></div>
-                    <div class="stat-label">Email</div>
-                </div>
-            </div>
-            <div class="col-md-3">
-                <div class="stat-card">
-                    <div class="stat-icon">📞</div>
-                    <div class="stat-number"><?= safe_output($cliente_info->telefone ?? 'N/A') ?></div>
-                    <div class="stat-label">Telefone</div>
-                </div>
-            </div>
-        </div>
 
-        <!-- Próximas Reservas -->
-        <div class="row">
-            <div class="col-md-8">
-                <div class="card-custom">
-                    <div class="card-header-custom">
-                        <i class="bi bi-calendar-event"></i> Próximas Reservas
-                    </div>
-                    <div class="card-body" style="padding: 0;">
-                        <?php if (count($proximas_reservas) > 0): ?>
-                            <?php foreach (array_slice($proximas_reservas, 0, 5) as $res): ?>
-                                <div class="reserva-item">
-                                    <div class="reserva-header">
-                                        <span class="reserva-name">
-                                            🍽️ <?= safe_output($res['nome_restaurante'] ?? 'Restaurante') ?>
+            <?php if (empty($reservas)): ?>
+                <div class="empty-state">
+                    <div class="empty-icon">🔭</div>
+                    <h3 class="empty-title">Nenhuma Reserva</h3>
+                    <p style="color: #999;">As reservas aparecerão aqui quando os clientes fizerem pedidos.</p>
+                </div>
+            <?php else: ?>
+                <div style="overflow-x: auto;">
+                    <table class="table-custom">
+                        <thead>
+                            <tr>
+                                <th>Cliente</th>
+                                <th>Email</th>
+                                <th>Telefone</th>
+                                <th>Data/Hora</th>
+                                <th>Pessoas</th>
+                                <th>Status</th>
+                                <th>Ações</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <?php foreach ($reservas as $r): ?>
+                                <tr>
+                                    <td>
+                                        <span class="cliente-name">
+                                            👤 <?= safe_output($r['cliente_nome'] ?? 'N/A') ?>
                                         </span>
-                                        <span class="reserva-status bg-<?= $res['status'] === 'confirmada' ? 'success' : 'warning' ?>" style="color: white;">
-                                            <?= ucfirst($res['status']) ?>
-                                        </span>
-                                    </div>
-                                    <div class="reserva-info">
-                                        <div>
-                                            <i class="bi bi-calendar"></i>
-                                            <?= date('d/m/Y H:i', strtotime($res['data_reserva'])) ?>
-                                        </div>
-                                        <div>
-                                            <i class="bi bi-people"></i>
-                                            <?= $res['numero_pessoas'] ?> pessoa(s)
-                                        </div>
-                                    </div>
-                                </div>
+                                    </td>
+                                    <td><?= safe_output($r['cliente_email'] ?? 'N/A') ?></td>
+                                    <td><?= safe_output($r['cliente_telefone'] ?? 'N/A') ?></td>
+                                    <td>
+                                        <span>📅 <?= date('d/m/Y H:i', strtotime($r['data_reserva'])) ?></span>
+                                    </td>
+                                    <td>
+                                        <span>👥 <?= $r['numero_pessoas'] ?></span>
+                                    </td>
+                                    <td>
+                                        <form method="POST" class="d-inline">
+                                            <input type="hidden" name="id" value="<?= $r['id_reserva'] ?>">
+                                            <select name="status" onchange="this.form.submit()" class="status-select">
+                                                <option value="pendente" <?= $r['status'] == 'pendente' ? 'selected' : '' ?>>⏳ Pendente</option>
+                                                <option value="confirmada" <?= $r['status'] == 'confirmada' ? 'selected' : '' ?>>✅ Confirmada</option>
+                                                <option value="cancelada" <?= $r['status'] == 'cancelada' ? 'selected' : '' ?>>❌ Cancelada</option>
+                                                <option value="concluida" <?= $r['status'] == 'concluida' ? 'selected' : '' ?>>✔️ Concluída</option>
+                                            </select>
+                                        </form>
+                                    </td>
+                                    <td>
+                                        <a href="?delete=<?= $r['id_reserva'] ?>" class="btn-delete" 
+                                           onclick="return confirm('Tem a certeza que quer eliminar esta reserva?')">
+                                            <i class="bi bi-trash"></i> Apagar
+                                        </a>
+                                    </td>
+                                </tr>
                             <?php endforeach; ?>
-                            <?php if (count($proximas_reservas) > 5): ?>
-                                <div style="padding: 15px; text-align: center; border-top: 1px solid #eee;">
-                                    <a href="user/reservas.php" class="btn-custom" style="display: inline-block;">
-                                        Ver todas (<?= count($proximas_reservas) ?>)
-                                    </a>
-                                </div>
-                            <?php endif; ?>
-                        <?php else: ?>
-                            <div class="empty-state">
-                                <div><i class="bi bi-calendar-x"></i></div>
-                                <p>Nenhuma reserva agendada</p>
-                                <a href="user/nova_reserva.php" class="btn-custom" style="display: inline-block; margin-top: 10px;">
-                                    Fazer uma Reserva
-                                </a>
-                            </div>
-                        <?php endif; ?>
-                    </div>
+                        </tbody>
+                    </table>
                 </div>
-            </div>
-
-            <!-- Quick Actions -->
-            <div class="col-md-4">
-                <div class="card-custom">
-                    <div class="card-header-custom">
-                        <i class="bi bi-lightning"></i> Ações Rápidas
-                    </div>
-                    <div class="card-body">
-                        <a href="user/restaurantes.php" class="btn-custom" style="display: block; width: 100%; text-align: center; margin-bottom: 10px;">
-                            <i class="bi bi-shop"></i> Ver Restaurantes
-                        </a>
-                        <a href="user/nova_reserva.php" class="btn-custom" style="display: block; width: 100%; text-align: center; margin-bottom: 10px;">
-                            <i class="bi bi-plus-circle"></i> Nova Reserva
-                        </a>
-                        <a href="user/reservas.php" class="btn-custom" style="display: block; width: 100%; text-align: center; background: linear-gradient(135deg, #6c757d 0%, #495057 100%); margin-bottom: 10px;">
-                            <i class="bi bi-list"></i> Ver Todas
-                        </a>
-                        <a href="user/perfil.php" class="btn-custom" style="display: block; width: 100%; text-align: center; background: linear-gradient(135deg, #28a745 0%, #20c997 100%);">
-                            <i class="bi bi-person"></i> Meu Perfil
-                        </a>
-                    </div>
-                </div>
-
-                <div class="card-custom" style="margin-top: 20px;">
-                    <div class="card-header-custom">
-                        <i class="bi bi-info-circle"></i> Dicas
-                    </div>
-                    <div class="card-body">
-                        <ul style="padding-left: 20px; color: #666; font-size: 14px;">
-                            <li>Reserve com antecedência</li>
-                            <li>Confirme a localização</li>
-                            <li>Verifique horários</li>
-                            <li>Cancele com aviso prévio</li>
-                        </ul>
-                    </div>
-                </div>
-            </div>
+            <?php endif; ?>
         </div>
     </div>
 

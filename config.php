@@ -1,53 +1,169 @@
 <?php
-/* * * * * * * * * * * * * * *
- * C O N F I G U R A Ç Ã O
+/**
+ * API Configuration & Response Handler
+ * Endpoint base para todas as requisições
  */
 
-// Autor
-define('AUTHOR', 'Joao Lucas de Lima Gangorra');
-define('ANO_LETIVO', '2024/2025');
+// Headers CORS
+header('Content-Type: application/json; charset=utf-8');
+header('Access-Control-Allow-Origin: *');
+header('Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS');
+header('Access-Control-Allow-Headers: Content-Type, Authorization, X-API-Key');
 
-/* * * * * * * * * * * * * * *
- * B A S E   D E   D A D O S
+// Handle preflight
+if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+    http_response_code(200);
+    exit();
+}
+
+require_once __DIR__ . '/../config.php';
+require_once __DIR__ . '/../core.php';
+
+/**
+ * Classe para respostas padronizadas
  */
-# ALTERAR GRUPO
-$guru = '34';
+class ApiResponse {
+    
+    public static function success($data = null, $message = "Sucesso", $code = 200) {
+        http_response_code($code);
+        echo json_encode([
+            'success' => true,
+            'message' => $message,
+            'data' => $data,
+            'timestamp' => date('Y-m-d H:i:s')
+        ]);
+        exit;
+    }
+    
+    public static function error($message = "Erro", $code = 400, $data = null) {
+        http_response_code($code);
+        echo json_encode([
+            'success' => false,
+            'message' => $message,
+            'code' => $code,
+            'data' => $data,
+            'timestamp' => date('Y-m-d H:i:s')
+        ]);
+        exit;
+    }
+    
+    public static function unauthorized($message = "Não autorizado") {
+        self::error($message, 401);
+    }
+    
+    public static function forbidden($message = "Acesso negado") {
+        self::error($message, 403);
+    }
+    
+    public static function notFound($message = "Recurso não encontrado") {
+        self::error($message, 404);
+    }
+    
+    public static function validation($errors = []) {
+        self::error("Erro de validação", 422, $errors);
+    }
+}
 
-$dsg_dbo = [
-    'host' => 'mysql-sa.mgmt.ua.pt',
-    'port' => '3306',
-    'charset' => 'utf8',
-    'dbname' => 'esan-dsg' . $guru,
-    'username' => 'esan-dsg' . $guru . '-dbo',
-    # COLOCAR PASSWORD DBO
-    'password' => 'jv-qif]Y3eXG5o/D'
-];
-
-$dsg_web = [
-    'host' => 'mysql-sa.mgmt.ua.pt',
-    'port' => '3306',
-    'charset' => 'utf8',
-    'dbname' => 'esan-dsg' . $guru,
-    'username' => 'esan-dsg' . $guru . '-web',
-    # COLOCAR PASSWORD WEB
-    'password' => 'wQltfHfi)Q1g@kwg'
-];
-
-/** 
- *  $db['host','port','charset','dbname','username','password'] 
- * Descomenta apenas um dos dois abaixo
+/**
+ * Classe para geração e validação de tokens JWT
  */
-//$db = $dsg_dbo;
-$db = $dsg_web;
+class JwtToken {
+    private static $secret = 'TheTable_Secret_Key_2024_!@#$%';
+    private static $algorithm = 'HS256';
+    
+    public static function generate($data = [], $expiresIn = 86400) {
+        $now = time();
+        $payload = array_merge($data, [
+            'iat' => $now,
+            'exp' => $now + $expiresIn,
+            'iss' => 'TheTable_API'
+        ]);
+        
+        $header = self::base64UrlEncode(json_encode(['alg' => self::$algorithm, 'typ' => 'JWT']));
+        $payload = self::base64UrlEncode(json_encode($payload));
+        $signature = self::base64UrlEncode(hash_hmac('sha256', "$header.$payload", self::$secret, true));
+        
+        return "$header.$payload.$signature";
+    }
+    
+    public static function verify($token) {
+        $parts = explode('.', $token);
+        if (count($parts) !== 3) return false;
+        
+        list($header, $payload, $signature) = $parts;
+        $verify = self::base64UrlEncode(hash_hmac('sha256', "$header.$payload", self::$secret, true));
+        
+        if (!hash_equals($signature, $verify)) return false;
+        
+        $decoded = json_decode(self::base64UrlDecode($payload), true);
+        
+        if (isset($decoded['exp']) && $decoded['exp'] < time()) return false;
+        
+        return $decoded;
+    }
+    
+    private static function base64UrlEncode($data) {
+        return str_replace(['+', '/', '='], ['-', '_', ''], base64_encode($data));
+    }
+    
+    private static function base64UrlDecode($data) {
+        return base64_decode(str_replace(['-', '_'], ['+', '/'], $data));
+    }
+}
 
-/* * * * * * * * * *
- * D E B U G
+/**
+ * Obter token do header Authorization
  */
-define('DEBUG', true);
+function getAuthToken() {
+    $headers = getallheaders();
+    $token = null;
+    
+    if (isset($headers['Authorization'])) {
+        $matches = [];
+        if (preg_match('/Bearer\s+(.+)/', $headers['Authorization'], $matches)) {
+            $token = $matches[1];
+        }
+    }
+    
+    return $token;
+}
 
-if (defined('DEBUG') && DEBUG) {
-    ini_set('display_errors', 1);
-    ini_set('display_startup_errors', 1);
-    error_reporting(E_ALL);
-    $_DEBUG = '';
+/**
+ * Validar requisição autenticada
+ */
+function requireAuth() {
+    $token = getAuthToken();
+    
+    if (!$token) {
+        ApiResponse::unauthorized("Token não fornecido");
+    }
+    
+    $decoded = JwtToken::verify($token);
+    if (!$decoded) {
+        ApiResponse::unauthorized("Token inválido ou expirado");
+    }
+    
+    return $decoded;
+}
+
+/**
+ * Obter JSON do corpo da requisição
+ */
+function getJsonInput() {
+    return json_decode(file_get_contents('php://input'), true);
+}
+
+/**
+ * Validar campos obrigatórios
+ */
+function validateRequired($data, $fields) {
+    $errors = [];
+    
+    foreach ($fields as $field) {
+        if (!isset($data[$field]) || empty($data[$field])) {
+            $errors[$field] = "Campo obrigatório";
+        }
+    }
+    
+    return $errors;
 }
